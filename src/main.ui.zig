@@ -15,7 +15,7 @@ pub fn main() !void {
     const allocator = gpa.allocator();
 
     // Load and assemble brain.ant
-    const source = try std.fs.cwd().readFileAlloc(allocator, "/home/i/p/ants.zig/brain.ant", 1024 * 1024);
+    const source = try std.fs.cwd().readFileAlloc(allocator, "brain.ant", 1024 * 1024);
     defer allocator.free(source);
 
     var assembler = asmlib.Assembler.init(allocator);
