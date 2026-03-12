@@ -1,0 +1,184 @@
+; ── SWARM FORAGER 10.0: ANTI-SNAKE ────────────
+; CH_RED: Food Trail (Descending = Away from Nest)
+; CH_BLUE: Crowd (Repels other ants)
+; ─────────────────────────────────────────────
+
+.alias dx r1
+.alias dy r2
+.alias ret r3
+.alias dir r4
+.alias temp r5
+.alias best_v r6
+.alias cur_v r7
+
+.const TRAIL_FOOD CH_RED
+.const TRAIL_CROWD CH_BLUE
+
+.tag 0 searching
+.tag 1 returning
+
+main:
+    ; Mark crowd pheromone every tick
+    MARK TRAIL_CROWD 30
+
+    CARRYING temp
+    JNE temp 0 go_home
+
+; ── SEARCHING ────────────────────────────────
+search:
+    TAG searching
+    SENSE FOOD dir
+    JNE dir 0 grab
+
+    ; Occasional random wander to break the "snake" line
+    RANDOM temp 10
+    JEQ temp 0 wander
+
+    ; Find neighbor with lowest (Food + Crowd)
+    SET best_v 999
+    SET dir 0
+    SET r0 1          ; Loop 1-4
+s_loop:
+    SNIFF TRAIL_FOOD r0 cur_v
+    JEQ cur_v 0 s_next ; Searcher only follows existing trails
+
+    ; Score = Food + (Crowd / 2)
+    SNIFF TRAIL_CROWD r0 temp
+    RSHIFT temp 1
+    ADD cur_v temp
+
+    JGT cur_v best_v s_next
+    SET best_v cur_v
+    SET dir r0
+s_next:
+    ADD r0 1
+    JLT r0 5 s_loop
+
+    JNE dir 0 do_move
+
+wander:
+    RANDOM dir 4
+    ADD dir 1
+    JMP do_move
+
+grab:
+    CALL ret move_track
+    PICKUP
+    MARK TRAIL_FOOD 255
+    JMP main
+
+; ── RETURNING ────────────────────────────────
+go_home:
+    TAG returning
+    SENSE NEST dir
+    JNE dir 0 deliver
+
+    CALL ret get_home_dir
+
+    ; If ideal path is a wall, try to "slide"
+    PROBE dir temp
+    JEQ temp 1 obstacle
+    JMP do_home_move
+
+obstacle:
+    ; Try a perpendicular direction if blocked
+    RANDOM temp 2
+    JEQ temp 0 obs_rot
+    ADD dir 1
+    JMP obs_check
+obs_rot:
+    SUB dir 1
+obs_check:
+    ; Wrap dir 1-4
+    JGT dir 4 obs_fix1
+    JLT dir 1 obs_fix2
+    JMP do_home_move
+obs_fix1:
+    SET dir 1
+    JMP do_home_move
+obs_fix2:
+    SET dir 4
+
+do_home_move:
+    CALL ret move_track
+    MARK TRAIL_FOOD 120
+    JMP main
+
+deliver:
+    JEQ dir 0 skip_mt
+    CALL ret move_track
+skip_mt:
+    DROP
+    SET dx 0          ; Recalibrate coordinates
+    SET dy 0
+    JMP main
+
+; ══════════════════════════════════════════════
+; SUBROUTINES
+; ══════════════════════════════════════════════
+
+; Calculate direction back to (0,0)
+get_home_dir:
+    SET r0 dx
+    JGT r0 0 gh_absx
+    SET r0 0
+    SUB r0 dx
+gh_absx:
+    SET temp dy
+    JGT temp 0 gh_absy
+    SET temp 0
+    SUB temp dy
+gh_absy:
+    JGT r0 temp gh_x
+    JGT dy 0 gh_n
+    SET dir 3
+    JMP ret
+gh_n:
+    SET dir 1
+    JMP ret
+gh_x:
+    JGT dx 0 gh_w
+    SET dir 2
+    JMP ret
+gh_w:
+    SET dir 4
+    JMP ret
+
+; move_track: ABSOLUTE COORDINATE TRACKING
+; Does not use MOVE RANDOM.
+move_track:
+    PROBE dir temp
+    JEQ temp 1 mt_blocked
+
+    JEQ dir 1 mt_n
+    JEQ dir 2 mt_e
+    JEQ dir 3 mt_s
+    JEQ dir 4 mt_w
+    JMP mt_blocked
+
+mt_n:
+    SUB dy 1
+    JMP mt_do
+mt_e:
+    ADD dx 1
+    JMP mt_do
+mt_s:
+    ADD dy 1
+    JMP mt_do
+mt_w:
+    SUB dx 1
+
+mt_do:
+    MOVE dir
+    JMP ret
+
+mt_blocked:
+    ; If blocked, do not update dx/dy and end tick
+    ; This keeps the ant's map synced.
+    SET dir 0
+    MOVE 0
+    JMP ret
+
+do_move:
+    CALL ret move_track
+    JMP main

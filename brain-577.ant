@@ -1,0 +1,380 @@
+; ── РЕГИСТРЫ ──
+.alias dx r1
+.alias dy r2
+.alias state_A r3  ; [Scout: вектор X] | [Returner: target_dist]
+.alias state_B r4  ; [Scout: вектор Y] | [Returner: wf_face]
+.alias temp r5     ; Временные вычисления
+.alias val r6      ; Хранение направления
+.alias ret r7      ; Адрес возврата
+
+; ── КОНСТАНТЫ ДОРОЖНЫХ ЗНАКОВ ──
+.const CH_N CH_RED
+.const CH_E CH_BLUE
+.const CH_S CH_GREEN
+.const CH_W CH_YELLOW
+
+; ── ТЕГИ РОЛЕЙ ──
+.tag 0 scout
+.tag 1 gatherer
+.tag 2 returner
+
+main:
+    CARRYING temp
+    JNE temp 0 logic_return
+
+    ; Разделение ролей: 50% скауты, 50% сборщики
+    ID temp
+    MOD temp 2
+    JEQ temp 0 role_gatherer
+
+; ══════════════════════════════════════════════
+; РОЛЬ 1: SCOUT (Сохраняет вектор ВСЕГДА)
+; ══════════════════════════════════════════════
+role_scout:
+    TAG scout
+    ; Инициализация вектора: уникально для каждого ID, без хаоса
+    JNE state_A 0 scout_move
+    JNE state_B 0 scout_move
+
+    ID temp
+    SET state_A temp
+    MOD state_A 13
+    SUB state_A 6
+
+    SET state_B temp
+    DIV state_B 13
+    MOD state_B 13
+    SUB state_B 6
+
+    JNE state_A 0 scout_move
+    JNE state_B 0 scout_move
+    SET state_A 1
+
+scout_move:
+    SENSE FOOD temp
+    JNE temp 0 grab_food
+
+    ; Если под ногами есть дорожный знак - становимся Сборщиком
+    CALL ret get_best_sign
+    JNE r0 0 role_gatherer
+
+    ; Иначе двигаемся по своему постоянному вектору
+    CALL ret get_particle_move
+    SET val r0
+
+    PROBE val temp
+    JEQ temp 1 bounce    ; Удар об стену
+
+    SET r0 val
+    CALL ret try_move
+    JMP main
+
+bounce:
+    ; Отпрыгиваем, инвертируя ТОЛЬКО ось удара (сохраняем вектор!)
+    JEQ val 1 bounce_y
+    JEQ val 3 bounce_y
+bounce_x:
+    MUL state_A -1
+    JMP main
+bounce_y:
+    MUL state_B -1
+    JMP main
+
+; ══════════════════════════════════════════════
+; РОЛЬ 2: GATHERER (Чтение дорожных знаков)
+; ══════════════════════════════════════════════
+role_gatherer:
+    TAG gatherer
+    SENSE FOOD temp
+    JNE temp 0 grab_food
+
+    ; Читаем дорожный знак (самый сильный феромон под ногами)
+    CALL ret get_best_sign
+    ; Если знака нет - молча возвращаемся к роли Scout (сохраняя свой старый вектор!)
+    JEQ r0 0 role_scout
+
+    SET val r0
+    PROBE val temp
+    ; Если знак ведет в стену (перекрытие чужих следов) - игнорируем, мы скауты!
+    JEQ temp 1 role_scout
+
+    SET r0 val
+    CALL ret try_move
+    JEQ temp 0 role_scout ; Если кто-то помешал шагу
+    JMP main
+
+grab_food:
+    SET r0 temp
+    CALL ret try_move
+    PICKUP
+    ; Сброс векторов, чтобы подготовить регистры для Returner'a
+    SET state_A 0
+    SET state_B 0
+    JMP main
+
+; ══════════════════════════════════════════════
+; РОЛЬ 3: RETURNER (Wall Follower + Установка знаков)
+; ══════════════════════════════════════════════
+logic_return:
+    TAG returner
+    SENSE NEST temp
+    JNE temp 0 deliver
+
+    ; Если мы обходим стену (target_dist > 0), используем алгоритм
+    JGT state_A 0 wf_mode
+
+return_greedy:
+    CALL ret get_home_dir
+    SET val r0
+
+    PROBE val temp
+    JEQ temp 1 rg_stuck
+
+    SET r0 val
+    CALL ret try_move
+    JMP mark_trail
+
+rg_stuck:
+    ; Уперлись в стену - инициализируем обход
+    CALL ret calc_dist
+    SET state_A temp     ; Запоминаем дистанцию (target_dist)
+    SET state_B val      ; Запоминаем направление (wf_face)
+
+    ID temp
+    MOD temp 2
+    JEQ temp 0 irh
+ilh:
+    ADD state_B 1
+    JGT state_B 4 ilh_fix
+    JMP main
+ilh_fix:
+    SET state_B 1
+    JMP main
+irh:
+    SUB state_B 1
+    JGT state_B 0 main
+    SET state_B 4
+    JMP main
+
+wf_mode:
+    CALL ret calc_dist
+    JLT temp state_A wf_cleared
+
+    ID temp
+    MOD temp 2
+    JEQ temp 0 wf_right
+
+wf_left:
+    SET r0 state_B
+    SUB r0 1
+    JGT r0 0 wfl_1
+    SET r0 4
+wfl_1:
+    CALL ret try_move
+    JEQ temp 1 wf_ok
+    SET r0 state_B
+    CALL ret try_move
+    JEQ temp 1 wf_ok
+    ; Поворачиваемся, если шаг заблокирован
+    ADD state_B 1
+    JGT state_B 4 wfl_fix
+    JMP main
+wfl_fix:
+    SET state_B 1
+    JMP main
+
+wf_right:
+    SET r0 state_B
+    ADD r0 1
+    JLT r0 5 wfr_1
+    SET r0 1
+wfr_1:
+    CALL ret try_move
+    JEQ temp 1 wf_ok
+    SET r0 state_B
+    CALL ret try_move
+    JEQ temp 1 wf_ok
+    SUB state_B 1
+    JGT state_B 0 main
+    SET state_B 4
+    JMP main
+
+wf_ok:
+    SET state_B r0
+    JMP mark_trail
+
+wf_cleared:
+    SET state_A 0
+    JMP return_greedy
+
+mark_trail:
+    ; Мы сделали успешный шаг (r0 хранит направление).
+    ; Оставляем знак, указывающий в ОБРАТНУЮ сторону для Сборщиков.
+    JEQ r0 1 mark_s
+    JEQ r0 2 mark_w
+    JEQ r0 3 mark_n
+    JEQ r0 4 mark_e
+    JMP main
+mark_s:
+    SNIFF CH_S 0 temp
+    JGT temp 200 main
+    MARK CH_S 255
+    JMP main
+mark_w:
+    SNIFF CH_W 0 temp
+    JGT temp 200 main
+    MARK CH_W 255
+    JMP main
+mark_n:
+    SNIFF CH_N 0 temp
+    JGT temp 200 main
+    MARK CH_N 255
+    JMP main
+mark_e:
+    SNIFF CH_E 0 temp
+    JGT temp 200 main
+    MARK CH_E 255
+    JMP main
+
+deliver:
+    SET r0 temp
+    CALL ret try_move
+    DROP
+    ; Полный сброс для превращения в нового Scout'а
+    SET dx 0
+    SET dy 0
+    SET state_A 0
+    SET state_B 0
+    JMP main
+
+; ══════════════════════════════════════════════
+; ПОДПРОГРАММЫ
+; ══════════════════════════════════════════════
+
+; --- ЧТЕНИЕ ДОРОЖНЫХ ЗНАКОВ ---
+get_best_sign:
+    SET r0 0
+    SET val 0
+    SNIFF CH_N 0 temp
+    JGT temp val gbs_n
+    JMP gbs_e_chk
+gbs_n:
+    SET val temp
+    SET r0 1
+gbs_e_chk:
+    SNIFF CH_E 0 temp
+    JGT temp val gbs_e
+    JMP gbs_s_chk
+gbs_e:
+    SET val temp
+    SET r0 2
+gbs_s_chk:
+    SNIFF CH_S 0 temp
+    JGT temp val gbs_s
+    JMP gbs_w_chk
+gbs_s:
+    SET val temp
+    SET r0 3
+gbs_w_chk:
+    SNIFF CH_W 0 temp
+    JGT temp val gbs_w
+    JMP ret
+gbs_w:
+    SET val temp
+    SET r0 4
+    JMP ret
+
+; --- ВЫБОР ВЕКТОРА ЧАСТИЦЫ ---
+get_particle_move:
+    RANDOM temp 2
+    JEQ temp 0 gpm_y
+gpm_x:
+    JEQ state_A 0 gpm_y
+    JGT state_A 0 gpm_e
+    SET r0 4
+    JMP ret
+gpm_e:
+    SET r0 2
+    JMP ret
+gpm_y:
+    JEQ state_B 0 gpm_x_force
+    JGT state_B 0 gpm_s
+    SET r0 1
+    JMP ret
+gpm_s:
+    SET r0 3
+    JMP ret
+gpm_x_force:
+    JGT state_A 0 gpm_e
+    SET r0 4
+    JMP ret
+
+; --- БЕЗОПАСНЫЙ СДВИГ ---
+try_move:
+    PROBE r0 temp
+    JEQ temp 1 tm_blocked
+    MOVE r0
+    JEQ r0 1 tm_n_step
+    JEQ r0 2 tm_e_step
+    JEQ r0 3 tm_s_step
+    JEQ r0 4 tm_w_step
+    JMP tm_blocked
+tm_n_step:
+    SUB dy 1
+    SET temp 1
+    JMP ret
+tm_e_step:
+    ADD dx 1
+    SET temp 1
+    JMP ret
+tm_s_step:
+    ADD dy 1
+    SET temp 1
+    JMP ret
+tm_w_step:
+    SUB dx 1
+    SET temp 1
+    JMP ret
+tm_blocked:
+    SET temp 0
+    JMP ret
+
+calc_dist:
+    SET temp dx
+    JGT temp 0 cd_x
+    SET temp 0
+    SUB temp dx
+cd_x:
+    SET r0 dy
+    JGT r0 0 cd_y
+    SET r0 0
+    SUB r0 dy
+cd_y:
+    ADD temp r0
+    JMP ret
+
+get_home_dir:
+    SET temp dx
+    JGT temp 0 gh_x
+    SET temp 0
+    SUB temp dx
+gh_x:
+    SET val dy
+    JGT val 0 gh_y
+    SET val 0
+    SUB val dy
+gh_y:
+    JGT temp val gh_move_x
+    JGT dy 0 gh_n_dir
+    SET r0 3
+    JMP ret
+gh_n_dir:
+    SET r0 1
+    JMP ret
+gh_move_x:
+    JGT dx 0 gh_w_dir
+    SET r0 2
+    JMP ret
+gh_w_dir:
+    SET r0 4
+    JMP ret

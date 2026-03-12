@@ -1,0 +1,413 @@
+; ── REGISTERS ──
+.alias dx r1
+.alias dy r2
+.alias state_A r3  ; [Scout: vector X] | [Returner: target_dist]
+.alias state_B r4  ; [Scout: vector Y] | [Returner: wf_face]
+.alias temp r5     ; Temp calc
+.alias val r6      ; Storing direction
+.alias ret r7      ; Return address
+
+; ── CONSTANTS ──
+.const CH_N CH_RED
+.const CH_E CH_BLUE
+.const CH_S CH_GREEN
+.const CH_W CH_YELLOW
+
+; ── TAGS ──
+.tag 0 scout
+.tag 1 gatherer
+.tag 2 returner
+
+main:
+    CARRYING temp
+    JNE temp 0 logic_return
+
+    ; Assign initial roles: 50% gatherers, 50% scouts
+    ID temp
+    MOD temp 2
+    JEQ temp 0 gatherer_loop
+    JMP scout_loop
+
+; ══════════════════════════════════════════════
+; ROLE 1: SCOUT (Explores map)
+; ══════════════════════════════════════════════
+scout_loop:
+    TAG scout
+    CARRYING temp
+    JNE temp 0 logic_return
+
+    ; Initialize vector if unset
+    JNE state_A 0 sl_move
+    JNE state_B 0 sl_move
+
+    ID temp
+    SET state_A temp
+    MOD state_A 13
+    SUB state_A 6
+
+    SET state_B temp
+    DIV state_B 13
+    MOD state_B 13
+    SUB state_B 6
+
+    JNE state_A 0 sl_move
+    JNE state_B 0 sl_move
+    SET state_A 1
+
+sl_move:
+    SENSE FOOD temp
+    JNE temp 0 grab_food
+
+    ; If we cross a strong trail, become a gatherer
+    CALL ret get_best_sign
+    JNE r0 0 gatherer_transition
+
+    CALL ret get_particle_move
+    SET val r0
+
+    PROBE val temp
+    JEQ temp 1 bounce
+
+    SET r0 val
+    CALL ret try_move
+    JMP scout_loop
+
+gatherer_transition:
+    JMP gatherer_loop
+
+bounce:
+    JEQ val 1 bounce_y
+    JEQ val 3 bounce_y
+bounce_x:
+    MUL state_A -1
+    RANDOM temp 4
+    JEQ temp 0 randomize_scout
+    JMP scout_loop
+bounce_y:
+    MUL state_B -1
+    RANDOM temp 4
+    JEQ temp 0 randomize_scout
+    JMP scout_loop
+
+randomize_scout:
+    ; 25% chance to pick a new vector to escape maze loops
+    RANDOM state_A 13
+    SUB state_A 6
+    RANDOM state_B 13
+    SUB state_B 6
+    JNE state_A 0 rs_ok
+    JNE state_B 0 rs_ok
+    SET state_A 1
+rs_ok:
+    JMP scout_loop
+
+; ══════════════════════════════════════════════
+; ROLE 2: GATHERER (Follows trails to food)
+; ══════════════════════════════════════════════
+gatherer_loop:
+    TAG gatherer
+    CARRYING temp
+    JNE temp 0 logic_return
+
+    SENSE FOOD temp
+    JNE temp 0 grab_food
+
+    CALL ret get_best_sign
+    JEQ r0 0 scout_transition  ; Trail lost
+
+    SET val r0
+    PROBE val temp
+    JEQ temp 1 scout_transition  ; Trail hits wall
+
+    SET r0 val
+    CALL ret try_move
+    JEQ temp 0 scout_transition  ; Blocked by obstacle
+    JMP gatherer_loop
+
+scout_transition:
+    JMP scout_loop
+
+grab_food:
+    SET r0 temp
+    CALL ret try_move
+    JEQ temp 0 gatherer_loop     ; Move failed
+    PICKUP
+    CARRYING temp
+    JEQ temp 0 gatherer_loop     ; Pickup failed (someone else took it)
+    SET state_A 0
+    SET state_B 0
+    JMP logic_return
+
+; ══════════════════════════════════════════════
+; ROLE 3: RETURNER (Returns food to nest, drops trail)
+; ══════════════════════════════════════════════
+logic_return:
+    TAG returner
+    CARRYING temp
+    JEQ temp 0 gatherer_loop     ; Safety check
+
+    SENSE NEST temp
+    JNE temp 0 deliver
+
+    ; If avoiding obstacle, stay in Wall Follow mode
+    JGT state_A 0 wf_mode
+
+return_greedy:
+    CALL ret get_home_dir
+    SET val r0
+
+    PROBE val temp
+    JEQ temp 1 rg_stuck
+
+    SET r0 val
+    CALL ret try_move
+    JMP mark_trail
+
+rg_stuck:
+    ; Hit an obstacle, initialize Bug Algorithm
+    CALL ret calc_dist
+    SET state_A temp     ; target_dist
+    SET state_B val      ; wf_face
+
+    ; Split ants left and right around obstacles
+    ID temp
+    MOD temp 2
+    JEQ temp 0 irh
+ilh:
+    ADD state_B 1
+    JGT state_B 4 ilh_fix
+    JMP logic_return
+ilh_fix:
+    SET state_B 1
+    JMP logic_return
+irh:
+    SUB state_B 1
+    JGT state_B 0 irh_ok
+    SET state_B 4
+irh_ok:
+    JMP logic_return
+
+wf_mode:
+    CALL ret calc_dist
+    JLT temp state_A wf_cleared
+
+    ID temp
+    MOD temp 2
+    JEQ temp 0 wf_right
+
+wf_left:
+    SET r0 state_B
+    SUB r0 1
+    JGT r0 0 wfl_1
+    SET r0 4
+wfl_1:
+    CALL ret try_move
+    JEQ temp 1 wf_ok
+    SET r0 state_B
+    CALL ret try_move
+    JEQ temp 1 wf_ok
+    ADD state_B 1
+    JGT state_B 4 wfl_fix
+    JMP logic_return
+wfl_fix:
+    SET state_B 1
+    JMP logic_return
+
+wf_right:
+    SET r0 state_B
+    ADD r0 1
+    JLT r0 5 wfr_1
+    SET r0 1
+wfr_1:
+    CALL ret try_move
+    JEQ temp 1 wf_ok
+    SET r0 state_B
+    CALL ret try_move
+    JEQ temp 1 wf_ok
+    SUB state_B 1
+    JGT state_B 0 wfr_ok
+    SET state_B 4
+wfr_ok:
+    JMP logic_return
+
+wf_ok:
+    SET state_B r0
+    JMP mark_trail
+
+wf_cleared:
+    SET state_A 0
+    JMP return_greedy
+
+mark_trail:
+    ; Drop trail sign pointing BACKWARDS
+    JEQ r0 1 mark_s
+    JEQ r0 2 mark_w
+    JEQ r0 3 mark_n
+    JEQ r0 4 mark_e
+    JMP logic_return
+mark_s:
+    SNIFF CH_S HERE temp
+    JGT temp 200 logic_return
+    MARK CH_S 255
+    JMP logic_return
+mark_w:
+    SNIFF CH_W HERE temp
+    JGT temp 200 logic_return
+    MARK CH_W 255
+    JMP logic_return
+mark_n:
+    SNIFF CH_N HERE temp
+    JGT temp 200 logic_return
+    MARK CH_N 255
+    JMP logic_return
+mark_e:
+    SNIFF CH_E HERE temp
+    JGT temp 200 logic_return
+    MARK CH_E 255
+    JMP logic_return
+
+deliver:
+    SET r0 temp
+    CALL ret try_move
+    JEQ temp 0 logic_return
+    DROP
+    ; Reset coords and states at nest
+    SET dx 0
+    SET dy 0
+    SET state_A 0
+    SET state_B 0
+    JMP main
+
+; ══════════════════════════════════════════════
+; SUBROUTINES
+; ══════════════════════════════════════════════
+
+; --- READ ROAD SIGNS ---
+get_best_sign:
+    SET r0 0
+    SET val 15    ; Threshold: ignore weak/dying trails
+    SNIFF CH_N HERE temp
+    JGT temp val gbs_n
+    JMP gbs_e_chk
+gbs_n:
+    SET val temp
+    SET r0 1
+gbs_e_chk:
+    SNIFF CH_E HERE temp
+    JGT temp val gbs_e
+    JMP gbs_s_chk
+gbs_e:
+    SET val temp
+    SET r0 2
+gbs_s_chk:
+    SNIFF CH_S HERE temp
+    JGT temp val gbs_s
+    JMP gbs_w_chk
+gbs_s:
+    SET val temp
+    SET r0 3
+gbs_w_chk:
+    SNIFF CH_W HERE temp
+    JGT temp val gbs_w
+    JMP ret
+gbs_w:
+    SET val temp
+    SET r0 4
+    JMP ret
+
+; --- SCOUT VECTOR ---
+get_particle_move:
+    RANDOM temp 2
+    JEQ temp 0 gpm_y
+gpm_x:
+    JEQ state_A 0 gpm_y
+    JGT state_A 0 gpm_e
+    SET r0 4
+    JMP ret
+gpm_e:
+    SET r0 2
+    JMP ret
+gpm_y:
+    JEQ state_B 0 gpm_x_force
+    JGT state_B 0 gpm_s
+    SET r0 1
+    JMP ret
+gpm_s:
+    SET r0 3
+    JMP ret
+gpm_x_force:
+    JGT state_A 0 gpm_e
+    SET r0 4
+    JMP ret
+
+; --- MOVE AND TRACK COORDS ---
+try_move:
+    PROBE r0 temp
+    JEQ temp 1 tm_blocked
+    MOVE r0
+    JEQ r0 1 tm_n_step
+    JEQ r0 2 tm_e_step
+    JEQ r0 3 tm_s_step
+    JEQ r0 4 tm_w_step
+    JMP tm_blocked
+tm_n_step:
+    SUB dy 1
+    SET temp 1
+    JMP ret
+tm_e_step:
+    ADD dx 1
+    SET temp 1
+    JMP ret
+tm_s_step:
+    ADD dy 1
+    SET temp 1
+    JMP ret
+tm_w_step:
+    SUB dx 1
+    SET temp 1
+    JMP ret
+tm_blocked:
+    SET temp 0
+    JMP ret
+
+; --- DISTANCE TO NEST ---
+calc_dist:
+    SET temp dx
+    JGT temp 0 cd_x
+    SET temp 0
+    SUB temp dx
+cd_x:
+    SET r0 dy
+    JGT r0 0 cd_y
+    SET r0 0
+    SUB r0 dy
+cd_y:
+    ADD temp r0
+    JMP ret
+
+; --- GREEDY DIRECTION TO NEST ---
+get_home_dir:
+    SET temp dx
+    JGT temp 0 gh_x
+    SET temp 0
+    SUB temp dx
+gh_x:
+    SET val dy
+    JGT val 0 gh_y
+    SET val 0
+    SUB val dy
+gh_y:
+    JGT temp val gh_move_x
+    JGT dy 0 gh_n_dir
+    SET r0 3
+    JMP ret
+gh_n_dir:
+    SET r0 1
+    JMP ret
+gh_move_x:
+    JGT dx 0 gh_w_dir
+    SET r0 2
+    JMP ret
+gh_w_dir:
+    SET r0 4
+    JMP ret

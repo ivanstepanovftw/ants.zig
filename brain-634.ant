@@ -1,0 +1,443 @@
+; ── РЕГИСТРЫ ──
+.alias dx r1
+.alias dy r2
+.alias state_A r3
+.alias state_B r4
+.alias temp r5
+.alias val r6
+.alias ret r7
+
+; ── КАНАЛЫ (Указывают ОБРАТНО к еде) ──
+.const CH_N CH_RED
+.const CH_E CH_BLUE
+.const CH_S CH_GREEN
+.const CH_W CH_YELLOW
+
+; ── ТЕГИ ──
+.tag 0 scout
+.tag 1 gatherer
+.tag 2 returner
+
+main:
+    CARRYING temp
+    JNE temp 0 logic_return
+
+    SENSE FOOD temp
+    JNE temp 0 grab_food
+
+    ; Динамическое распределение: есть след - мы Gatherer, нет следа - Scout
+    CALL ret get_best_sign
+    JGT r0 0 role_gatherer
+
+; ══════════════════════════════════════════════
+; РОЛЬ 1: SCOUT (Исследование кардинальными векторами)
+; ══════════════════════════════════════════════
+role_scout:
+    TAG scout
+    JNE state_A 0 scout_move
+    JNE state_B 0 scout_move
+
+    ; Если мы глубоко на карте - берем случайный вектор для локальной разведки
+    JNE dx 0 init_rand
+    JNE dy 0 init_rand
+
+    ; Если мы на базе (старт) - используем детерминированную звезду для идеального расхождения
+    ID temp
+    SET state_A temp
+    MOD state_A 13
+    SUB state_A 6
+
+    SET state_B temp
+    DIV state_B 13
+    MOD state_B 13
+    SUB state_B 6
+    JMP check_zero
+
+init_rand:
+    RANDOM state_A 13
+    SUB state_A 6
+    RANDOM state_B 13
+    SUB state_B 6
+
+check_zero:
+    JNE state_A 0 scout_move
+    JNE state_B 0 scout_move
+    SET state_A 1
+
+scout_move:
+    CALL ret get_particle_move
+    SET val r0
+
+    PROBE val temp
+    JEQ temp 1 bounce
+
+    SET r0 val
+    CALL ret try_move
+    JMP main
+
+bounce:
+    ; 25% шанс сбросить вектор при ударе, чтобы никогда не попадать в бесконечные циклы коридоров
+    RANDOM temp 4
+    JEQ temp 0 bounce_rand
+    JEQ val 1 bounce_y
+    JEQ val 3 bounce_y
+bounce_x:
+    MUL state_A -1
+    JMP main
+bounce_y:
+    MUL state_B -1
+    JMP main
+bounce_rand:
+    SET state_A 0
+    SET state_B 0
+    JMP main
+
+; ══════════════════════════════════════════════
+; РОЛЬ 2: GATHERER (Поиск еды по свежим следам)
+; ══════════════════════════════════════════════
+role_gatherer:
+    TAG gatherer
+    CALL ret try_move
+    JEQ temp 0 gatherer_blocked
+    JMP main
+
+gatherer_blocked:
+    ; Путь уперся в стену или исчез - мгновенно становимся скаутом с новым вектором
+    SET state_A 0
+    SET state_B 0
+    JMP main
+
+grab_food:
+    SET r0 temp
+    CALL ret try_move
+    JEQ temp 0 main
+    PICKUP
+    CARRYING temp
+    JEQ temp 0 main
+    SET state_A 0
+    SET state_B 0
+    JMP main
+
+; ══════════════════════════════════════════════
+; РОЛЬ 3: RETURNER (Оставляет дорогу для Gatherer'ов)
+; ══════════════════════════════════════════════
+logic_return:
+    TAG returner
+    SENSE NEST temp
+    JNE temp 0 deliver
+
+    JGT state_A 0 wf_mode
+
+return_greedy:
+    ; Получаем оба лучших направления к гнезду
+    CALL ret get_home_dirs
+    SET temp r0
+
+    PROBE temp r0
+    JNE r0 1 rg_prim_ok
+
+    JEQ val 0 rg_stuck
+    PROBE val r0
+    JNE r0 1 rg_sec_ok
+    JMP rg_stuck
+
+rg_prim_ok:
+    SET r0 temp
+    CALL ret try_move
+    JEQ temp 0 rg_stuck
+    JMP mark_trail
+
+rg_sec_ok:
+    SET r0 val
+    CALL ret try_move
+    JEQ temp 0 rg_stuck
+    JMP mark_trail
+
+rg_stuck:
+    ; Запоминаем параметры для алгоритма обхода стен
+    CALL ret get_home_dirs
+    SET val r0
+
+    CALL ret calc_dist
+    SET state_A temp
+    SET state_B val
+    ID temp
+    MOD temp 2
+    JEQ temp 0 irh
+ilh:
+    ADD state_B 1
+    JGT state_B 4 ilh_fix
+    JMP main
+ilh_fix:
+    SET state_B 1
+    JMP main
+irh:
+    SUB state_B 1
+    JGT state_B 0 irh_ok
+    SET state_B 4
+irh_ok:
+    JMP main
+
+wf_mode:
+    CALL ret calc_dist
+    JLT temp state_A wf_cleared
+    JGT temp state_A wf_left_right
+
+    ; Проактивный отрыв: если дистанция равна стартовой, активно прощупываем путь домой
+    CALL ret get_home_dirs
+    SET temp r0
+    PROBE temp r0
+    JNE r0 1 wf_step_prim
+
+    JEQ val 0 wf_left_right
+    PROBE val r0
+    JNE r0 1 wf_step_sec
+
+    JMP wf_left_right
+
+wf_step_prim:
+    SET r0 temp
+    CALL ret try_move
+    JEQ temp 0 wf_left_right
+    SET state_A 0
+    JMP mark_trail
+
+wf_step_sec:
+    SET r0 val
+    CALL ret try_move
+    JEQ temp 0 wf_left_right
+    SET state_A 0
+    JMP mark_trail
+
+wf_left_right:
+    ID temp
+    MOD temp 2
+    JEQ temp 0 wf_right
+
+wf_left:
+    SET r0 state_B
+    SUB r0 1
+    JGT r0 0 wfl_1
+    SET r0 4
+wfl_1:
+    CALL ret try_move
+    JEQ temp 1 wf_ok
+    SET r0 state_B
+    CALL ret try_move
+    JEQ temp 1 wf_ok
+    ADD state_B 1
+    JGT state_B 4 wfl_fix
+    JMP main
+wfl_fix:
+    SET state_B 1
+    JMP main
+
+wf_right:
+    SET r0 state_B
+    ADD r0 1
+    JLT r0 5 wfr_1
+    SET r0 1
+wfr_1:
+    CALL ret try_move
+    JEQ temp 1 wf_ok
+    SET r0 state_B
+    CALL ret try_move
+    JEQ temp 1 wf_ok
+    SUB state_B 1
+    JGT state_B 0 wfr_ok
+    SET state_B 4
+wfr_ok:
+    JMP main
+
+wf_ok:
+    SET state_B r0
+    JMP mark_trail
+
+wf_cleared:
+    SET state_A 0
+    JMP return_greedy
+
+mark_trail:
+    ; Оставляем указатель "Иди за едой туда, откуда я пришел"
+    JEQ r0 1 mark_s
+    JEQ r0 2 mark_w
+    JEQ r0 3 mark_n
+    JEQ r0 4 mark_e
+    JMP main
+mark_s:
+    MARK CH_S 255
+    JMP main
+mark_w:
+    MARK CH_W 255
+    JMP main
+mark_n:
+    MARK CH_N 255
+    JMP main
+mark_e:
+    MARK CH_E 255
+    JMP main
+
+deliver:
+    SET r0 temp
+    CALL ret try_move
+    JEQ temp 0 main
+    DROP
+    ; Сброс памяти для новой ходки
+    SET dx 0
+    SET dy 0
+    SET state_A 0
+    SET state_B 0
+    JMP main
+
+; ══════════════════════════════════════════════
+; ПОДПРОГРАММЫ
+; ══════════════════════════════════════════════
+
+get_best_sign:
+    SET r0 0
+    SET val 15
+    SNIFF CH_N HERE temp
+    JGT temp val gbs_n
+    JMP gbs_e_chk
+gbs_n:
+    SET val temp
+    SET r0 1
+gbs_e_chk:
+    SNIFF CH_E HERE temp
+    JGT temp val gbs_e
+    JMP gbs_s_chk
+gbs_e:
+    SET val temp
+    SET r0 2
+gbs_s_chk:
+    SNIFF CH_S HERE temp
+    JGT temp val gbs_s
+    JMP gbs_w_chk
+gbs_s:
+    SET val temp
+    SET r0 3
+gbs_w_chk:
+    SNIFF CH_W HERE temp
+    JGT temp val gbs_w
+    JMP ret
+gbs_w:
+    SET val temp
+    SET r0 4
+    JMP ret
+
+get_particle_move:
+    RANDOM temp 2
+    JEQ temp 0 gpm_y
+gpm_x:
+    JEQ state_A 0 gpm_y
+    JGT state_A 0 gpm_e
+    SET r0 4
+    JMP ret
+gpm_e:
+    SET r0 2
+    JMP ret
+gpm_y:
+    JEQ state_B 0 gpm_x_force
+    JGT state_B 0 gpm_s
+    SET r0 1
+    JMP ret
+gpm_s:
+    SET r0 3
+    JMP ret
+gpm_x_force:
+    JGT state_A 0 gpm_e
+    SET r0 4
+    JMP ret
+
+try_move:
+    PROBE r0 temp
+    JEQ temp 1 tm_blocked
+    MOVE r0
+    JEQ r0 1 tm_n_step
+    JEQ r0 2 tm_e_step
+    JEQ r0 3 tm_s_step
+    JEQ r0 4 tm_w_step
+    JMP tm_blocked
+tm_n_step:
+    SUB dy 1
+    SET temp 1
+    JMP ret
+tm_e_step:
+    ADD dx 1
+    SET temp 1
+    JMP ret
+tm_s_step:
+    ADD dy 1
+    SET temp 1
+    JMP ret
+tm_w_step:
+    SUB dx 1
+    SET temp 1
+    JMP ret
+tm_blocked:
+    SET temp 0
+    JMP ret
+
+calc_dist:
+    SET temp dx
+    JGT temp 0 cd_x
+    SET temp 0
+    SUB temp dx
+cd_x:
+    SET r0 dy
+    JGT r0 0 cd_y
+    SET r0 0
+    SUB r0 dy
+cd_y:
+    ADD temp r0
+    JMP ret
+
+; Возвращает лучшее и запасное направление к гнезду (r0 = Primary, val = Secondary)
+get_home_dirs:
+    SET r0 0
+    JEQ dx 0 ghd_y
+    JGT dx 0 ghd_w
+    SET r0 2
+    JMP ghd_y
+ghd_w:
+    SET r0 4
+ghd_y:
+    SET val 0
+    JEQ dy 0 ghd_cmp
+    JGT dy 0 ghd_n
+    SET val 3
+    JMP ghd_cmp
+ghd_n:
+    SET val 1
+
+ghd_cmp:
+    JEQ r0 0 ghd_only_y
+    JEQ val 0 ghd_only_x
+
+    SET temp dx
+    JGT temp 0 ghd_abs_x
+    SET temp 0
+    SUB temp dx
+ghd_abs_x:
+    JGT dy 0 ghd_sub_pos
+    ADD temp dy
+    JMP ghd_diff
+ghd_sub_pos:
+    SUB temp dy
+
+ghd_diff:
+    JGT temp 0 ghd_ret
+    ; Дистанция по Y больше или равна, делаем его Primary
+    SET temp r0
+    SET r0 val
+    SET val temp
+    JMP ghd_ret
+
+ghd_only_y:
+    SET r0 val
+    SET val 0
+    JMP ghd_ret
+ghd_only_x:
+    SET val 0
+ghd_ret:
+    JMP ret

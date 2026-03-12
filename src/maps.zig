@@ -573,12 +573,12 @@ pub fn generate(world: *engine.World, mtype: MapType, seed: u64) void {
         },
         .prairie => {
             spawnNest(world, nest_x, nest_y);
-            for (0..2000) |_| {
+            for (0..20000) |_| {
                 const x = rand.intRangeLessThan(u8, 0, engine.GRID_SIZE);
                 const y = rand.intRangeLessThan(u8, 0, engine.GRID_SIZE);
                 if (world.grid[y][x].ctype == .EMPTY) {
                     world.grid[y][x].ctype = .FOOD;
-                    world.grid[y][x].food = 1;
+                    world.grid[y][x].food += 1;
                 }
             }
         },

@@ -2,12 +2,16 @@ const std = @import("std");
 const engine = @import("engine.zig");
 const maps = @import("maps.zig");
 const asmlib = @import("asm.zig");
+const my_brain = @import("brain.zig");
 
 var world: engine.World = undefined;
 var program: []engine.Inst = undefined;
 var paused: bool = false;
-var delay_ms: u32 = 20;
-var current_map_type: maps.MapType = .open;
+var delay_ms: u32 = 16;
+var current_map_type: maps.MapType = .prairie;
+
+const Mode = enum { native, interpret };
+var current_mode: Mode = .interpret;
 
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
@@ -25,7 +29,7 @@ pub fn main() !void {
 
     // Initial map
     world.initAt(42);
-    maps.generate(&world, .open, 0);
+    maps.generate(&world, current_map_type, 0);
 
     const address = try std.net.Address.parseIp4("127.0.0.1", 8080);
     var server = try address.listen(.{ .reuse_address = true });
@@ -46,7 +50,19 @@ pub fn main() !void {
 fn simLoop() void {
     while (true) {
         if (!paused) {
-            world.step(program);
+            // "не СПАТЬ, а тикать как можно чаще, и обновлять через delay"
+            // В нативном режиме делаем по 100 шагов за раз, чтобы симуляция была быстрой
+            const steps: u32 = if (current_mode == .native) 100 else 1;
+            for (0..steps) |_| {
+                // if (world.tick >= engine.MAX_TICKS) {
+                //     paused = true;
+                //     break;
+                // }
+                switch (current_mode) {
+                    .interpret => world.step(program),
+                    .native => world.stepNative(my_brain.fastForager),
+                }
+            }
         }
         std.Thread.sleep(delay_ms * std.time.ns_per_ms);
     }
@@ -62,6 +78,9 @@ fn handleRequest(conn: std.net.Server.Connection, allocator: std.mem.Allocator) 
         try sendJsonResponse(conn, allocator);
     } else if (std.mem.indexOf(u8, req, "GET /pause") != null) {
         paused = !paused;
+        _ = try conn.stream.write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+    } else if (std.mem.indexOf(u8, req, "GET /toggle_mode") != null) {
+        current_mode = if (current_mode == .native) .interpret else .native;
         _ = try conn.stream.write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
     } else if (std.mem.indexOf(u8, req, "GET /reset") != null) {
         var prng = std.Random.DefaultPrng.init(@as(u64, @intCast(std.time.timestamp())));
@@ -81,13 +100,20 @@ fn sendJsonResponse(conn: std.net.Server.Connection, allocator: std.mem.Allocato
     defer list.deinit(allocator);
     const writer = list.writer(allocator);
 
-    try writer.writeAll("{\"tick\":");
-    try std.fmt.format(writer, "{d}", .{world.tick});
-    try writer.writeAll(",\"food\":");
-    try std.fmt.format(writer, "{d}", .{world.food_in_nest});
-    try writer.writeAll(",\"map\":\"");
-    try writer.writeAll(@tagName(current_map_type));
-    try writer.writeAll("\",\"grid\":[");
+    // try writer.writeAll("{\"tick\":");
+    // try std.fmt.format(writer, "{d}", .{world.tick});
+    // try writer.writeAll(",\"food\":");
+    // try std.fmt.format(writer, "{d}", .{world.food_in_nest});
+    // try writer.writeAll(",\"map\":\"");
+    // try writer.writeAll(@tagName(current_map_type));
+
+    try writer.writeAll("{");
+    try std.fmt.format(writer, "\"tick\":{d},", .{world.tick});
+    try std.fmt.format(writer, "\"food\":{d},", .{world.food_in_nest});
+    try std.fmt.format(writer, "\"mode\":\"{s}\",", .{@tagName(current_mode)});
+    try std.fmt.format(writer, "\"map\":\"{s}\",", .{@tagName(current_map_type)});
+
+    try writer.writeAll("\"grid\":[");
     for (0..engine.GRID_SIZE) |y| {
         if (y > 0) try writer.writeAll(",");
         try writer.writeAll("[");
@@ -105,7 +131,7 @@ fn sendJsonResponse(conn: std.net.Server.Connection, allocator: std.mem.Allocato
         for (0..engine.GRID_SIZE) |x| {
             if (x > 0) try writer.writeAll(",");
             const p = &world.phero[y][x];
-            try std.fmt.format(writer, "[{d:.0},{d:.0},{d:.0},{d:.0}]", .{p[0], p[1], p[2], p[3]});
+            try std.fmt.format(writer, "[{d:.0},{d:.0},{d:.0},{d:.0}]", .{ p[0], p[1], p[2], p[3] });
         }
         try writer.writeAll("]");
     }
@@ -135,20 +161,22 @@ fn sendHtml(conn: std.net.Server.Connection) !void {
         \\<head>
         \\  <title>SWARM ANT VISUALIZER</title>
         \\  <style>
-        \\    body { background: #1a1a1a; color: #eee; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; display: flex; flex-direction: column; align-items: center; }
-        \\    canvas { border: 2px solid #333; box-shadow: 0 0 20px rgba(0,0,0,0.5); image-rendering: pixelated; margin-bottom: 20px; }
-        \\    .controls { display: flex; gap: 10px; margin-bottom: 20px; }
+        \\    body { background: #1a1a1a; color: #eee; font-family: sans-serif; display: flex; flex-direction: column; align-items: center; }
+        \\    canvas { border: 2px solid #333; image-rendering: pixelated; background: #000; }
+        \\    .controls { display: flex; gap: 10px; margin: 20px; }
+        \\    .mode-native { color: #0f0; font-weight: bold; }
+        \\    .mode-interpret { color: #0af; font-weight: bold; }
         \\    button { background: #444; color: white; border: none; padding: 10px 20px; cursor: pointer; border-radius: 4px; }
         \\    button:hover { background: #666; }
-        \\    .stat { font-size: 1.2em; margin-bottom: 10px; }
         \\  </style>
         \\</head>
         \\<body>
-        \\  <h1>ANT BRAIN VISUALIZER</h1>
-        \\  <div class="stat">Map: <span id="map">open</span> | Tick: <span id="tick">0</span> | Food: <span id="food">0</span></div>
+        \\  <h1>SWARM: <span id="mode-display">...</span></h1>
+        \\  <div class="stat">Map: <span id="map">...</span> | Tick: <span id="tick">0</span> | Food: <span id="food">0</span></div>
         \\  <canvas id="canvas" width="512" height="512"></canvas>
         \\  <div class="controls">
         \\    <button onclick="fetch('/pause')">Pause/Resume</button>
+        \\    <button onclick="fetch('/toggle_mode').then(()=>location.reload())">Switch Mode (Ant/Native)</button>
         \\    <button onclick="fetch('/reset')">Random Map</button>
         \\  </div>
         \\  <script>
@@ -158,11 +186,17 @@ fn sendHtml(conn: std.net.Server.Connection) !void {
         \\    const foodLabel = document.getElementById('food');
         \\    const mapLabel = document.getElementById('map');
         \\    const colors = ['#1a1a1a', '#888', '#0ff', '#fff']; // EMPTY, WALL, FOOD, NEST
+        \\    const modeLabel = document.getElementById('mode-display');
         \\
         \\    async function update() {
         \\      try {
         \\        const res = await fetch('/state');
         \\        const data = await res.json();
+        \\        document.getElementById('tick').innerText = data.tick;
+        \\        document.getElementById('food').innerText = data.food;
+        \\        document.getElementById('map').innerText = data.map;
+        \\        modeLabel.innerText = data.mode.toUpperCase();
+        \\        modeLabel.className = data.mode === 'native' ? 'mode-native' : 'mode-interpret';
         \\        tickLabel.innerText = data.tick;
         \\        foodLabel.innerText = data.food;
         \\        mapLabel.innerText = data.map;

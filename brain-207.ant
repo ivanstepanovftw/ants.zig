@@ -1,0 +1,255 @@
+; ── РЕГИСТРЫ ──
+.alias dx r1
+.alias dy r2
+.alias target_dist r3
+.alias wf_face r4
+.alias temp r5
+.alias best_val r6
+.alias ret r7
+
+; ── ТЕГИ ──
+.tag 0 scout
+.tag 1 gatherer
+.tag 2 returner
+
+; ── КОНСТАНТЫ ──
+.const CH_FOOD CH_RED
+.const CH_CROWD CH_BLUE
+
+main:
+    ; Помечаем присутствие, чтобы не создавать толпу (из V2)
+    MARK CH_CROWD 20
+
+    CARRYING temp
+    JNE temp 0 logic_return
+
+    ; Разделение ролей (из V1)
+    ID temp
+    MOD temp 10
+    JLT temp 2 logic_scout
+    JMP logic_gather
+
+; ══════════════════════════════════════════════
+; ПОИСК ЕДЫ
+; ══════════════════════════════════════════════
+
+logic_scout:
+    TAG scout
+    RANDOM r0 4
+    ADD r0 1
+    CALL ret try_move
+    JMP main
+
+logic_gather:
+    TAG gatherer
+    SENSE FOOD r0
+    JNE r0 0 grab_food_seq
+
+    ; Ищем МИНИМАЛЬНЫЙ след (CH_FOOD + CH_CROWD)
+    SET best_val 999
+    SET wf_face 0
+    SET r0 1
+g_loop:
+    PROBE r0 temp
+    JEQ temp 1 g_next
+    SNIFF CH_FOOD r0 temp
+    JEQ temp 0 g_next
+
+    SNIFF CH_CROWD r0 temp
+    ; Добавляем к весу следа значение толпы
+    ADD temp temp
+
+    JLT temp best_val g_best
+    JMP g_next
+g_best:
+    SET best_val temp
+    SET wf_face r0
+g_next:
+    ADD r0 1
+    JLT r0 5 g_loop
+
+    JEQ wf_face 0 logic_scout
+    SET r0 wf_face
+    CALL ret try_move
+    JMP main
+
+grab_food_seq:
+    CALL ret try_move
+    PICKUP
+    SET target_dist 0
+    JMP main
+
+; ══════════════════════════════════════════════
+; ВОЗВРАТ ДОМОЙ
+; ══════════════════════════════════════════════
+
+logic_return:
+    TAG returner
+    SENSE NEST r0
+    JNE r0 0 deliver_seq
+
+    MARK CH_FOOD 255
+
+    ; Если target_dist > 0, мы в режиме обхода стены
+    JGT target_dist 0 wf_mode
+
+return_greedy:
+    CALL ret get_home_dir
+    SET r0 temp
+
+    PROBE r0 temp
+    JEQ temp 1 rg_stuck
+
+    CALL ret try_move
+    JMP main
+
+rg_stuck:
+    ; Инициализация обхода стены
+    CALL ret calc_dist
+    SET target_dist temp
+    SET wf_face r0
+
+    ID temp
+    MOD temp 2
+    JEQ temp 0 irh
+ilh:
+    ADD wf_face 1
+    JGT wf_face 4 ilh_fix
+    JMP main
+ilh_fix:
+    SET wf_face 1
+    JMP main
+irh:
+    SUB wf_face 1
+    JGT wf_face 0 main
+    SET wf_face 4
+    JMP main
+
+wf_mode:
+    CALL ret calc_dist
+    JLT temp target_dist wf_cleared
+
+    ID temp
+    MOD temp 2
+    JEQ temp 0 wf_right
+
+wf_left:
+    SET r0 wf_face
+    SUB r0 1
+    JGT r0 0 wfl_1
+    SET r0 4
+wfl_1:
+    CALL ret try_move
+    JEQ temp 1 wf_ok
+    SET r0 wf_face
+    CALL ret try_move
+    JEQ temp 1 wf_ok
+    ADD wf_face 1
+    JGT wf_face 4 wfl_fix
+    JMP main
+wfl_fix:
+    SET wf_face 1
+    JMP main
+
+wf_right:
+    SET r0 wf_face
+    ADD r0 1
+    JLT r0 5 wfr_1
+    SET r0 1
+wfr_1:
+    CALL ret try_move
+    JEQ temp 1 wf_ok
+    SET r0 wf_face
+    CALL ret try_move
+    JEQ temp 1 wf_ok
+    SUB wf_face 1
+    JGT wf_face 0 main
+    SET wf_face 4
+    JMP main
+
+wf_ok:
+    SET wf_face r0
+    JMP main
+
+wf_cleared:
+    SET target_dist 0
+    JMP return_greedy
+
+deliver_seq:
+    CALL ret try_move
+    DROP
+    SET dx 0
+    SET dy 0
+    SET target_dist 0
+    JMP main
+
+; ══════════════════════════════════════════════
+; ПОДПРОГРАММЫ
+; ══════════════════════════════════════════════
+
+try_move:
+    PROBE r0 temp
+    JEQ temp 1 tm_blocked
+    MOVE r0
+    ; Координаты обновляются после MOVE на следующем тике
+    JEQ r0 1 tm_n_step
+    JEQ r0 2 tm_e_step
+    JEQ r0 3 tm_s_step
+    SUB dx 1
+    SET temp 1
+    JMP ret
+tm_n_step:
+    SUB dy 1
+    SET temp 1
+    JMP ret
+tm_e_step:
+    ADD dx 1
+    SET temp 1
+    JMP ret
+tm_s_step:
+    ADD dy 1
+    SET temp 1
+    JMP ret
+tm_blocked:
+    SET temp 0
+    JMP ret
+
+calc_dist:
+    SET temp dx
+    JGT temp 0 cd_x
+    SET temp 0
+    SUB temp dx
+cd_x:
+    SET best_val dy
+    JGT best_val 0 cd_y
+    SET best_val 0
+    SUB best_val dy
+cd_y:
+    ADD temp best_val
+    JMP ret
+
+get_home_dir:
+    SET temp dx
+    JGT temp 0 gh_x
+    SET temp 0
+    SUB temp dx
+gh_x:
+    SET best_val dy
+    JGT best_val 0 gh_y
+    SET best_val 0
+    SUB best_val dy
+gh_y:
+    JGT temp best_val gh_move_x
+    JGT dy 0 gh_n_dir
+    SET temp 3
+    JMP ret
+gh_n_dir:
+    SET temp 1
+    JMP ret
+gh_move_x:
+    JGT dx 0 gh_w_dir
+    SET temp 2
+    JMP ret
+gh_w_dir:
+    SET temp 4
+    JMP ret

@@ -1,5 +1,9 @@
 const std = @import("std");
 
+/// Тип функции для нативного мозга муравья.
+/// Принимает указатель на мир и на конкретного муравья.
+pub const NativeBrainFn = *const fn (world: *World, ant: *Ant) void;
+
 const PERMUTATIONS = [24][4]u8{
     .{ 1, 2, 3, 4 }, .{ 1, 2, 4, 3 }, .{ 1, 3, 2, 4 }, .{ 1, 3, 4, 2 }, .{ 1, 4, 2, 3 }, .{ 1, 4, 3, 2 },
     .{ 2, 1, 3, 4 }, .{ 2, 1, 4, 3 }, .{ 2, 3, 1, 4 }, .{ 2, 3, 4, 1 }, .{ 2, 4, 1, 3 }, .{ 2, 4, 3, 1 },
@@ -15,6 +19,10 @@ pub const NUM_REGISTERS = 8;
 pub const NUM_PHEROMONE_CHANNELS = 4;
 pub const PHEROMONE_DECAY = 0.97;
 pub const SENSE_RANGE = 1;
+pub const CH_RED = 0;
+pub const CH_BLUE = 1;
+pub const CH_GREEN = 2;
+pub const CH_YELLOW = 3;
 
 pub const CellType = enum(u8) {
     EMPTY = 0,
@@ -98,7 +106,6 @@ pub const Ant = struct {
     pc: u32 = 0,
     carrying: bool = false,
     tag: u8 = 0,
-    dead: bool = false,
 };
 
 pub const World = struct {
@@ -399,7 +406,8 @@ pub const World = struct {
     pub noinline fn decayPheromones(self: *World) void {
         const flat_phero: *[GRID_SIZE * GRID_SIZE * NUM_PHEROMONE_CHANNELS]f32 = @ptrCast(&self.phero);
         for (flat_phero) |*p| {
-            p.* *= PHEROMONE_DECAY;
+            // p.* *= PHEROMONE_DECAY;
+            p.* -= 1.0;
             if (p.* < 0.1) p.* = 0;
         }
     }
@@ -411,7 +419,6 @@ pub const World = struct {
         }
 
         for (&self.ants) |*ant| {
-            if (ant.dead) continue;
             var ops: u32 = 0;
             var moved_or_interacted = false;
 
@@ -440,5 +447,59 @@ pub const World = struct {
 
         self.decayPheromones();
         self.tick += 1;
+    }
+
+    /// Версия шага симуляции, использующая нативный Zig код вместо байт-кода
+    pub fn stepNative(self: *World, brain: NativeBrainFn) void {
+        for (&self.ants) |*ant| {
+            // В нативном режиме мы не можем жестко ограничить количество "операций",
+            // так как это чистый машинный код, но мы предполагаем, что мозг
+            // сам вызывает одно из действий (MOVE, PICKUP, DROP), которые
+            // логически завершают его ход.
+            brain(self, ant);
+        }
+        self.decayPheromones();
+        self.tick += 1;
+    }
+
+    // --- API для нативного Zig-мозга (Обертки над существующими op-методами) ---
+
+    pub fn move(self: *World, ant: *Ant, dir: i32) void {
+        const inst = Inst{ .op = .MOVE, .args = .{ .{ .val = dir }, .{}, .{}, .{} } };
+        _ = self.opMove(ant, &inst);
+    }
+
+    pub fn pickup(self: *World, ant: *Ant) void {
+        const inst = Inst{ .op = .PICKUP, .args = .{ .{}, .{}, .{}, .{} } };
+        _ = self.opItem(ant, &inst);
+    }
+
+    pub fn drop(self: *World, ant: *Ant) void {
+        const inst = Inst{ .op = .DROP, .args = .{ .{}, .{}, .{}, .{} } };
+        _ = self.opItem(ant, &inst);
+    }
+
+    pub fn mark(self: *World, ant: *Ant, channel: i32, amount: i32) void {
+        const inst = Inst{ .op = .MARK, .args = .{ .{ .val = channel }, .{ .val = amount }, .{}, .{} } };
+        self.opMark(ant, &inst);
+    }
+
+    pub fn sense(self: *World, ant: *Ant, target: SenseTarget) i32 {
+        // Используем временный регистр r0 для возврата значения
+        const inst = Inst{ .op = .SENSE, .args = .{ .{ .val = @intFromEnum(target) }, .{ .val = 0, .is_reg = false }, .{}, .{} } };
+        self.opSense(ant, &inst);
+        return ant.regs[0];
+    }
+
+    pub fn smell(self: *World, ant: *Ant, channel: i32) i32 {
+        const inst = Inst{ .op = .SMELL, .args = .{ .{ .val = channel }, .{ .val = 0, .is_reg = false }, .{}, .{} } };
+        self.opSmell(ant, &inst);
+        return ant.regs[0];
+    }
+
+    pub fn sniff(self: *World, ant: *Ant, channel: i32, dir: i32) i32 {
+        const inst = Inst{ .op = .SNIFF, .args = .{ .{ .val = channel }, .{ .val = dir }, .{ .val = 0, .is_reg = false }, .{} } };
+        self.opSniff(ant, &inst);
+        return ant.regs[0];
     }
 };
