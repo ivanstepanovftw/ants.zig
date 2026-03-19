@@ -1,443 +1,361 @@
-; ── РЕГИСТРЫ ──
-.alias dx r1
-.alias dy r2
-.alias state_A r3
-.alias state_B r4
-.alias temp r5
-.alias val r6
+; https://github.com/hukdukmukduk/brain2.ant
+; ── SWARM FORAGER ────────────────────────────
+; Random walk to find food, dead reckoning to
+; navigate home. Pheromone marks food for others.
+; Hit play, then try improving it!
+
+; ── Registers ──
 .alias ret r7
+.alias dir r6
+.alias grid r4
+.alias wallmem r5
 
-; ── КАНАЛЫ (Указывают ОБРАТНО к еде) ──
-.const CH_N CH_RED
-.const CH_E CH_BLUE
-.const CH_S CH_GREEN
-.const CH_W CH_YELLOW
+; ── Pheromone ──
+.const FUD CH_RED
+.const FUD_LONG CH_BLUE
+.const NST_LONG CH_GREEN
+.const NST CH_YELLOW
 
-; ── ТЕГИ ──
-.tag 0 scout
-.tag 1 gatherer
-.tag 2 returner
+.const fud_long_threshold 180
+.const nst_long_threshold 70
+.const roam_length 15
+
+.const wander_left_count 2
+.const wander_right_count 4
+.const wander_count 10
+.const right_hand_count 100
+.const abandon_pct 10
+
+
+
+.const N 1
+.const E 2
+.const S 3
+.const W 4
+
+.tag 0 FOOD_SEARCHER
+.tag 1 NEST_SEARCHER
+
+.const WALL 1
+
 
 main:
-    CARRYING temp
-    JNE temp 0 logic_return
+  RANDOM dir 4
+  ADD dir 1
+  RANDOM r0 2
+  RANDOM r0 3
+  RANDOM r0 4
 
-    SENSE FOOD temp
-    JNE temp 0 grab_food
+main_loop:
+  CARRYING
+  jne r0 0 carry_loop
 
-    ; Динамическое распределение: есть след - мы Gatherer, нет следа - Scout
-    CALL ret get_best_sign
-    JGT r0 0 role_gatherer
+  CALL ret update_nst_pheromones
+  JMP search_food
 
-; ══════════════════════════════════════════════
-; РОЛЬ 1: SCOUT (Исследование кардинальными векторами)
-; ══════════════════════════════════════════════
-role_scout:
-    TAG scout
-    JNE state_A 0 scout_move
-    JNE state_B 0 scout_move
+carry_loop:
+  CALL ret update_fud_pheromones
+  JMP search_nest
 
-    ; Если мы глубоко на карте - берем случайный вектор для локальной разведки
-    JNE dx 0 init_rand
-    JNE dy 0 init_rand
+search_food:
+  tag FOOD_SEARCHER
+  SENSE FOOD
+  JNE r0 0 grab_food
 
-    ; Если мы на базе (старт) - используем детерминированную звезду для идеального расхождения
-    ID temp
-    SET state_A temp
-    MOD state_A 13
-    SUB state_A 6
+  JGT r3 0 roam
+  JMP traverse_food_gradient
 
-    SET state_B temp
-    DIV state_B 13
-    MOD state_B 13
-    SUB state_B 6
-    JMP check_zero
+roam:
+  SUB r3 1
+  CALL ret momentum_wander
+  JMP move_and_restart
 
-init_rand:
-    RANDOM state_A 13
-    SUB state_A 6
-    RANDOM state_B 13
-    SUB state_B 6
+traverse_food_gradient:
+  SMELL FUD
+  JEQ r0 0 traverse_food_gradient_end
+  SNIFF FUD r0 r1
+  SNIFF FUD HERE r2
+  SUB r1 grid
+  JGT r2 r1 start_roam_loop
+  set wallmem 0
+  JMP move_and_restart
+traverse_food_gradient_end:
+  JMP test_fud_long_gradient
 
-check_zero:
-    JNE state_A 0 scout_move
-    JNE state_B 0 scout_move
-    SET state_A 1
+test_fud_long_gradient:
+  SMELL FUD_LONG
+  JEQ r0 0 test_fud_long_gradient_end
+  SNIFF FUD_LONG r0 r1
+  SNIFF FUD_LONG HERE r2
+  SUB r1 grid
+  JGT r2 r1 start_roam_loop
+  set wallmem 0
+  JMP move_and_restart
+test_fud_long_gradient_end:
 
-scout_move:
-    CALL ret get_particle_move
-    SET val r0
 
-    PROBE val temp
-    JEQ temp 1 bounce
+start_roam_loop:
+  SET r3 roam_length
+  CALL ret momentum_wander
+  JMP move_and_restart
 
-    SET r0 val
-    CALL ret try_move
-    JMP main
-
-bounce:
-    ; 25% шанс сбросить вектор при ударе, чтобы никогда не попадать в бесконечные циклы коридоров
-    RANDOM temp 4
-    JEQ temp 0 bounce_rand
-    JEQ val 1 bounce_y
-    JEQ val 3 bounce_y
-bounce_x:
-    MUL state_A -1
-    JMP main
-bounce_y:
-    MUL state_B -1
-    JMP main
-bounce_rand:
-    SET state_A 0
-    SET state_B 0
-    JMP main
-
-; ══════════════════════════════════════════════
-; РОЛЬ 2: GATHERER (Поиск еды по свежим следам)
-; ══════════════════════════════════════════════
-role_gatherer:
-    TAG gatherer
-    CALL ret try_move
-    JEQ temp 0 gatherer_blocked
-    JMP main
-
-gatherer_blocked:
-    ; Путь уперся в стену или исчез - мгновенно становимся скаутом с новым вектором
-    SET state_A 0
-    SET state_B 0
-    JMP main
+wander_for_food:
+  CALL ret momentum_wander
+  JMP move_and_restart
 
 grab_food:
-    SET r0 temp
-    CALL ret try_move
-    JEQ temp 0 main
-    PICKUP
-    CARRYING temp
-    JEQ temp 0 main
-    SET state_A 0
-    SET state_B 0
-    JMP main
+  MOVE r0
+  set wallmem 0
 
-; ══════════════════════════════════════════════
-; РОЛЬ 3: RETURNER (Оставляет дорогу для Gatherer'ов)
-; ══════════════════════════════════════════════
-logic_return:
-    TAG returner
-    SENSE NEST temp
-    JNE temp 0 deliver
+  XOR grid 1
+  SET dir r0
+  CALL ret update_nst_pheromones
+  CALL ret update_fud_pheromones
+  PICKUP
+  JMP main_loop
 
-    JGT state_A 0 wf_mode
+search_nest:
+  tag NEST_SEARCHER
+  SENSE NEST
+  JNE r0 0 deliver_food
+test_nst_gradient:
+  SMELL NST
+  JEQ r0 0 test_nst_gradient_end
+  set wallmem 0
 
-return_greedy:
-    ; Получаем оба лучших направления к гнезду
-    CALL ret get_home_dirs
-    SET temp r0
+  JMP move_and_restart
+test_nst_gradient_end:
 
-    PROBE temp r0
-    JNE r0 1 rg_prim_ok
+test_nst_long_gradient:
+  SMELL NST_LONG
+  JEQ r0 0 test_nst_long_gradient_end
+  set wallmem 0
+  JMP move_and_restart
+test_nst_long_gradient_end:
 
-    JEQ val 0 rg_stuck
-    PROBE val r0
-    JNE r0 1 rg_sec_ok
-    JMP rg_stuck
+wander_for_nest:
+  CALL ret momentum_wander
+  JMP move_and_restart
 
-rg_prim_ok:
-    SET r0 temp
-    CALL ret try_move
-    JEQ temp 0 rg_stuck
-    JMP mark_trail
+deliver_food:
+  MOVE r0
+  set wallmem 0
 
-rg_sec_ok:
-    SET r0 val
-    CALL ret try_move
-    JEQ temp 0 rg_stuck
-    JMP mark_trail
+  XOR grid 1
+  set dir r0
+  DROP
+  ADD dir 1
+  MOD dir 4
+  ADD dir 1
+  JMP main_loop
 
-rg_stuck:
-    ; Запоминаем параметры для алгоритма обхода стен
-    CALL ret get_home_dirs
-    SET val r0
+move_and_restart:
+  SNIFF FUD HERE r1
+  MOVE r0
+  XOR grid 1
+  set dir r0
+  JMP main_loop
 
-    CALL ret calc_dist
-    SET state_A temp
-    SET state_B val
-    ID temp
-    MOD temp 2
-    JEQ temp 0 irh
-ilh:
-    ADD state_B 1
-    JGT state_B 4 ilh_fix
-    JMP main
-ilh_fix:
-    SET state_B 1
-    JMP main
-irh:
-    SUB state_B 1
-    JGT state_B 0 irh_ok
-    SET state_B 4
-irh_ok:
-    JMP main
 
-wf_mode:
-    CALL ret calc_dist
-    JLT temp state_A wf_cleared
-    JGT temp state_A wf_left_right
+;; FUNCTIONS ------------------------------------------------------
+;; UPDATE NST PHEROMONES (searching ants) ------------------------------------
+update_nst_pheromones:
+  SENSE NEST
+  JEQ r0 0 update_nst_propagate
+  MARK NST 255
+  JMP update_nst_done
+update_nst_propagate:
+  SMELL NST r0
+  JEQ r0 0 update_nst_done
+  SNIFF NST r0 r1
+  SNIFF NST HERE r2
+  SUB r1 r2
+  SUB r1 grid
+  MARK NST r1
+update_nst_done:
+  SNIFF NST HERE r1
+  JLT r1 nst_long_threshold update_nst_long_propagate
+  MARK NST_LONG 255
+  JMP update_nst_long_done
+update_nst_long_propagate:
+  SMELL NST_LONG r0
+  JEQ r0 0 update_nst_long_done
+  SNIFF NST_LONG r0 r1
+  SNIFF NST_LONG HERE r2
+  SUB r1 r2
+  SUB r1 grid
+  MARK NST_LONG r1
+update_nst_long_done:
+  JMP ret
 
-    ; Проактивный отрыв: если дистанция равна стартовой, активно прощупываем путь домой
-    CALL ret get_home_dirs
-    SET temp r0
-    PROBE temp r0
-    JNE r0 1 wf_step_prim
+;; UPDATE FUD PHEROMONES (carrying ants) ------------------------------------
+update_fud_pheromones:
+  SENSE FOOD
+  JEQ r0 0 update_fud_propagate
+  MARK FUD 255
+  JMP update_fud_done
+update_fud_propagate:
+  SMELL FUD r0
+  JEQ r0 0 update_fud_done
+  SNIFF FUD r0 r1
+  SNIFF FUD HERE r2
+  SUB r1 grid
+  SUB r1 r2
+  MARK FUD r1
+  JMP update_fud_done
+update_fud_done:
+  SNIFF FUD HERE r1
+  JLT r1 fud_long_threshold update_fud_long_propagate
+  MARK FUD_LONG 255
+  JMP update_fud_long_done
+update_fud_long_propagate:
+  SMELL FUD_LONG r0
+  JEQ r0 0 update_nst_long_done
+  SNIFF FUD_LONG r0 r1
+  SNIFF FUD_LONG HERE r2
+  SUB r1 r2
+  SUB r1 grid
+  MARK FUD_LONG r1
+update_fud_long_done:
+  JMP ret
+momentum_wander:
+  ID r2
+  JLT r2 wander_count mw_free_wander
+  JLT r2 right_hand_count wall_follow_right
 
-    JEQ val 0 wf_left_right
-    PROBE val r0
-    JNE r0 1 wf_step_sec
+wall_follow_left:
+  JEQ wallmem 0 test_wall_ahead_left
 
-    JMP wf_left_right
+  PROBE wallmem r2
+  ; gap has appeared
+  JNE r2 WALL turn_into_gap_left
+  ; not following wall
+  ; wall is ahead
+test_wall_ahead_left:
+  PROBE dir r2
+  JEQ r2 WALL mw_wall_ahead_left
+  ; path clear, no gap, continue most of the time
 
-wf_step_prim:
-    SET r0 temp
-    CALL ret try_move
-    JEQ temp 0 wf_left_right
-    SET state_A 0
-    JMP mark_trail
+  JEQ wallmem 0 mw_free_wander
 
-wf_step_sec:
-    SET r0 val
-    CALL ret try_move
-    JEQ temp 0 wf_left_right
-    SET state_A 0
-    JMP mark_trail
+  RANDOM r2 abandon_pct
+  JEQ r2 0 mw_abandon_wall
+  JMP mw_done
 
-wf_left_right:
-    ID temp
-    MOD temp 2
-    JEQ temp 0 wf_right
+wall_follow_right:
+  JEQ wallmem 0 test_wall_ahead_right
+  PROBE wallmem r2
+  JNE r2 WALL turn_into_gap_right
+test_wall_ahead_right:
+  PROBE dir r2
+  JEQ r2 WALL mw_wall_ahead_right
 
-wf_left:
-    SET r0 state_B
-    SUB r0 1
-    JGT r0 0 wfl_1
-    SET r0 4
-wfl_1:
-    CALL ret try_move
-    JEQ temp 1 wf_ok
-    SET r0 state_B
-    CALL ret try_move
-    JEQ temp 1 wf_ok
-    ADD state_B 1
-    JGT state_B 4 wfl_fix
-    JMP main
-wfl_fix:
-    SET state_B 1
-    JMP main
+  JEQ wallmem 0 mw_free_wander
 
-wf_right:
-    SET r0 state_B
-    ADD r0 1
-    JLT r0 5 wfr_1
-    SET r0 1
-wfr_1:
-    CALL ret try_move
-    JEQ temp 1 wf_ok
-    SET r0 state_B
-    CALL ret try_move
-    JEQ temp 1 wf_ok
-    SUB state_B 1
-    JGT state_B 0 wfr_ok
-    SET state_B 4
-wfr_ok:
-    JMP main
 
-wf_ok:
-    SET state_B r0
-    JMP mark_trail
+  RANDOM r2 abandon_pct
+  JEQ r2 0 mw_abandon_wall
+  JMP mw_done
 
-wf_cleared:
-    SET state_A 0
-    JMP return_greedy
+turn_into_gap_right:
+  SET dir wallmem
+  SUB wallmem 2
+  MOD wallmem 4
+  ADD wallmem 1
+  JMP mw_done
 
-mark_trail:
-    ; Оставляем указатель "Иди за едой туда, откуда я пришел"
-    JEQ r0 1 mark_s
-    JEQ r0 2 mark_w
-    JEQ r0 3 mark_n
-    JEQ r0 4 mark_e
-    JMP main
-mark_s:
-    MARK CH_S 255
-    JMP main
-mark_w:
-    MARK CH_W 255
-    JMP main
-mark_n:
-    MARK CH_N 255
-    JMP main
-mark_e:
-    MARK CH_E 255
-    JMP main
+turn_into_gap_left:
+  SET dir wallmem
+  MOD wallmem 4
+  ADD wallmem 1
+  JMP mw_done
 
-deliver:
-    SET r0 temp
-    CALL ret try_move
-    JEQ temp 0 main
-    DROP
-    ; Сброс памяти для новой ходки
-    SET dx 0
-    SET dy 0
-    SET state_A 0
-    SET state_B 0
-    JMP main
+mw_abandon_wall:
+  SET wallmem 0
+  JMP mw_done
 
-; ══════════════════════════════════════════════
-; ПОДПРОГРАММЫ
-; ══════════════════════════════════════════════
+mw_wall_ahead_left:
+  SET wallmem dir
+  SUB dir 2
+  MOD dir 4
+  ADD dir 1
+  PROBE dir r2
+  JNE r2 WALL mw_done
 
-get_best_sign:
-    SET r0 0
-    SET val 15
-    SNIFF CH_N HERE temp
-    JGT temp val gbs_n
-    JMP gbs_e_chk
-gbs_n:
-    SET val temp
-    SET r0 1
-gbs_e_chk:
-    SNIFF CH_E HERE temp
-    JGT temp val gbs_e
-    JMP gbs_s_chk
-gbs_e:
-    SET val temp
-    SET r0 2
-gbs_s_chk:
-    SNIFF CH_S HERE temp
-    JGT temp val gbs_s
-    JMP gbs_w_chk
-gbs_s:
-    SET val temp
-    SET r0 3
-gbs_w_chk:
-    SNIFF CH_W HERE temp
-    JGT temp val gbs_w
-    JMP ret
-gbs_w:
-    SET val temp
-    SET r0 4
-    JMP ret
+  SET wallmem dir
+  SUB dir 2
+  MOD dir 4
+  ADD dir 1
+  PROBE dir r2
+  JNE r2 WALL mw_done
 
-get_particle_move:
-    RANDOM temp 2
-    JEQ temp 0 gpm_y
-gpm_x:
-    JEQ state_A 0 gpm_y
-    JGT state_A 0 gpm_e
-    SET r0 4
-    JMP ret
-gpm_e:
-    SET r0 2
-    JMP ret
-gpm_y:
-    JEQ state_B 0 gpm_x_force
-    JGT state_B 0 gpm_s
-    SET r0 1
-    JMP ret
-gpm_s:
-    SET r0 3
-    JMP ret
-gpm_x_force:
-    JGT state_A 0 gpm_e
-    SET r0 4
-    JMP ret
+  SET wallmem dir
+  SUB dir 2
+  MOD dir 4
+  ADD dir 1
+  JMP mw_done
+mw_wall_ahead_right:
+  SET wallmem dir
+  MOD dir 4
+  ADD dir 1
+  PROBE dir r2
+  JNE r2 WALL mw_done
+  ; in a corner, turn again
+  SET wallmem dir
+  MOD dir 4
+  ADD dir 1
+  PROBE dir r2
+  JNE r2 WALL mw_done
+  ; 3-way corner, turn again, has to be open this time
+  SET wallmem dir
+  MOD dir 4
+  ADD dir 1
+  JMP mw_done
 
-try_move:
-    PROBE r0 temp
-    JEQ temp 1 tm_blocked
-    MOVE r0
-    JEQ r0 1 tm_n_step
-    JEQ r0 2 tm_e_step
-    JEQ r0 3 tm_s_step
-    JEQ r0 4 tm_w_step
-    JMP tm_blocked
-tm_n_step:
-    SUB dy 1
-    SET temp 1
-    JMP ret
-tm_e_step:
-    ADD dx 1
-    SET temp 1
-    JMP ret
-tm_s_step:
-    ADD dy 1
-    SET temp 1
-    JMP ret
-tm_w_step:
-    SUB dx 1
-    SET temp 1
-    JMP ret
-tm_blocked:
-    SET temp 0
-    JMP ret
 
-calc_dist:
-    SET temp dx
-    JGT temp 0 cd_x
-    SET temp 0
-    SUB temp dx
-cd_x:
-    SET r0 dy
-    JGT r0 0 cd_y
-    SET r0 0
-    SUB r0 dy
-cd_y:
-    ADD temp r0
-    JMP ret
 
-; Возвращает лучшее и запасное направление к гнезду (r0 = Primary, val = Secondary)
-get_home_dirs:
-    SET r0 0
-    JEQ dx 0 ghd_y
-    JGT dx 0 ghd_w
-    SET r0 2
-    JMP ghd_y
-ghd_w:
-    SET r0 4
-ghd_y:
-    SET val 0
-    JEQ dy 0 ghd_cmp
-    JGT dy 0 ghd_n
-    SET val 3
-    JMP ghd_cmp
-ghd_n:
-    SET val 1
+mw_free_wander:
+  PROBE dir r2
+  JEQ r2 WALL mw_fw_pick_turn    ; wall ahead: pick a side
+  RANDOM r1 100
+  JLT r1 wander_left_count mw_do_left
+  JLT r1 wander_right_count mw_do_right
+  JMP mw_done
 
-ghd_cmp:
-    JEQ r0 0 ghd_only_y
-    JEQ val 0 ghd_only_x
+mw_fw_pick_turn:
+  RANDOM r1 2
+  JEQ r1 0 mw_do_left
+  JMP mw_do_right
 
-    SET temp dx
-    JGT temp 0 ghd_abs_x
-    SET temp 0
-    SUB temp dx
-ghd_abs_x:
-    JGT dy 0 ghd_sub_pos
-    ADD temp dy
-    JMP ghd_diff
-ghd_sub_pos:
-    SUB temp dy
+mw_do_left:
+  SUB dir 2
+  MOD dir 4
+  ADD dir 1
+  PROBE dir r2
+  JNE r2 WALL mw_done
+  ADD dir 1
+  MOD dir 4
+  ADD dir 1
+  PROBE dir r2
+  JNE r2 WALL mw_done
+  MOD dir 4
+  ADD dir 1
+  JMP mw_done
 
-ghd_diff:
-    JGT temp 0 ghd_ret
-    ; Дистанция по Y больше или равна, делаем его Primary
-    SET temp r0
-    SET r0 val
-    SET val temp
-    JMP ghd_ret
+mw_do_right:
+  MOD dir 4
+  ADD dir 1
+  PROBE dir r2
+  JNE r2 WALL mw_done
+  ADD dir 1
+  MOD dir 4
+  ADD dir 1
+  PROBE dir r2
+  JNE r2 WALL mw_done
+  SUB dir 2
+  MOD dir 4
+  ADD dir 1
 
-ghd_only_y:
-    SET r0 val
-    SET val 0
-    JMP ghd_ret
-ghd_only_x:
-    SET val 0
-ghd_ret:
-    JMP ret
+mw_done:
+  SET r0 dir
+  JMP ret

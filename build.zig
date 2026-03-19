@@ -43,27 +43,27 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(gym_random_exe);
 
-    const gym_tm_exe = b.addExecutable(.{
-        .name = "main.gym.tm",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/main.gym.tm.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "engine", .module = b.createModule(.{ .root_source_file = b.path("src/engine.zig") }) },
-                .{ .name = "maps", .module = b.createModule(.{ .root_source_file = b.path("src/maps.zig") }) },
-                // .{ .name = "tsetlin_machine", .module = b.createModule(.{
-                //     .root_source_file = b.path("src/tsetlin_machine.zig"),
-                //     .imports = &.{
-                //         .{ .name = "common", .module = b.createModule(.{ .root_source_file = b.path("src/common.zig") }) }
-                //     }
-                // }) },
-                .{ .name = "common", .module = b.createModule(.{ .root_source_file = b.path("src/common.zig") }) },
-                .{ .name = "clap", .module = clap.module("clap") },
-            },
-        }),
-    });
-    b.installArtifact(gym_tm_exe);
+    // const gym_tm_exe = b.addExecutable(.{
+    //     .name = "main.gym.tm",
+    //     .root_module = b.createModule(.{
+    //         .root_source_file = b.path("src/main.gym.tm.zig"),
+    //         .target = target,
+    //         .optimize = optimize,
+    //         .imports = &.{
+    //             .{ .name = "engine", .module = b.createModule(.{ .root_source_file = b.path("src/engine.zig") }) },
+    //             .{ .name = "maps", .module = b.createModule(.{ .root_source_file = b.path("src/maps.zig") }) },
+    //             // .{ .name = "tsetlin_machine", .module = b.createModule(.{
+    //             //     .root_source_file = b.path("src/tsetlin_machine.zig"),
+    //             //     .imports = &.{
+    //             //         .{ .name = "common", .module = b.createModule(.{ .root_source_file = b.path("src/common.zig") }) }
+    //             //     }
+    //             // }) },
+    //             .{ .name = "common", .module = b.createModule(.{ .root_source_file = b.path("src/common.zig") }) },
+    //             .{ .name = "clap", .module = clap.module("clap") },
+    //         },
+    //     }),
+    // });
+    // b.installArtifact(gym_tm_exe);
 
     const brain_exe = b.addExecutable(.{
         .name = "brain",
@@ -95,13 +95,13 @@ pub fn build(b: *std.Build) void {
         run_gym_cmd.addArgs(args);
     }
 
-    const run_gym_tm_step = b.step("run-gym-tm", "Run the Tsetlin Machine gym");
-    const run_gym_tm_cmd = b.addRunArtifact(gym_tm_exe);
-    run_gym_tm_cmd.step.dependOn(b.getInstallStep());
-    run_gym_tm_step.dependOn(&run_gym_tm_cmd.step);
-    if (b.args) |args| {
-        run_gym_tm_cmd.addArgs(args);
-    }
+    // const run_gym_tm_step = b.step("run-gym-tm", "Run the Tsetlin Machine gym");
+    // const run_gym_tm_cmd = b.addRunArtifact(gym_tm_exe);
+    // run_gym_tm_cmd.step.dependOn(b.getInstallStep());
+    // run_gym_tm_step.dependOn(&run_gym_tm_cmd.step);
+    // if (b.args) |args| {
+    //     run_gym_tm_cmd.addArgs(args);
+    // }
 
     const run_brain_step = b.step("run-brain", "Run the brain evaluator");
     const run_brain_cmd = b.addRunArtifact(brain_exe);

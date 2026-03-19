@@ -141,7 +141,16 @@ pub const Assembler = struct {
 
             var parts = std.mem.tokenizeAny(u8, trimmed, " \t,");
             const op_name = parts.next() orelse continue;
-            const op = std.meta.stringToEnum(engine.Opcode, op_name) orelse {
+
+            // Convert opcode to uppercase to support lowercase instructions (e.g., jne -> JNE)
+            var op_name_upper: [32]u8 = undefined;
+            const op_len = @min(op_name.len, op_name_upper.len);
+            for (op_name[0..op_len], 0..) |c, i| {
+                op_name_upper[i] = std.ascii.toUpper(c);
+            }
+            const op_name_lookup = op_name_upper[0..op_len];
+
+            const op = std.meta.stringToEnum(engine.Opcode, op_name_lookup) orelse {
                 std.debug.print("Unknown opcode: {s}\n", .{op_name});
                 return error.UnknownOpcode;
             };
